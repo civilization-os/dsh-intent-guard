@@ -1,0 +1,4 @@
+# dsh-intent-guard bundle patch
+- insert:
+    - id: dsh-intent-guard
+      name: "@civilization/dsh-intent-guard"

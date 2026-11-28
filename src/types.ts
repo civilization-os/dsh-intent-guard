@@ -1,0 +1,90 @@
+import Schema from '@deepseek-ai/schemastery'
+
+export const PLUGIN_ID = '@civilization/dsh-intent-guard'
+
+export interface IntentGuardConfig {
+  enabled: boolean
+  parseIntentOnStart: boolean
+  verifyGoalOnStop: boolean
+  requireToolCallsForVerify: boolean
+  minPromptLengthForParse: number
+  maxRetriesPerTurn: number
+  maxOutputTokens: number
+  timeoutMs: number
+  bypassInputs: string[]
+  debugLog: boolean
+}
+
+export const Config: Schema<Partial<IntentGuardConfig>, IntentGuardConfig> = Schema.object({
+  enabled: Schema.boolean()
+    .default(true)
+    .description('是否启用意图解析与目标一致性校验守卫'),
+  parseIntentOnStart: Schema.boolean()
+    .default(true)
+    .description('是否在 Turn 开始时用低推理旁路提炼用户意图与核验清单'),
+  verifyGoalOnStop: Schema.boolean()
+    .default(true)
+    .description('是否在 Turn 结束前核验实际行为是否与用户目标一致'),
+  requireToolCallsForVerify: Schema.boolean()
+    .default(true)
+    .description('仅当本轮产生过工具调用时才执行收尾校验（纯文本问答跳过以实现零额外延迟）'),
+  minPromptLengthForParse: Schema.natural()
+    .default(20)
+    .description('触发开头 LLM 意图解析的最小用户输入字符数，短于该值直接保留原文作为目标'),
+  maxRetriesPerTurn: Schema.natural()
+    .default(1)
+    .description('同一个 Turn 内校验未通过时的最大自动纠偏次数（上限 5，防止死循环）'),
+  maxOutputTokens: Schema.natural()
+    .default(320)
+    .description('旁路单次调用的最大输出 Token 数（建议 200~500，防止深度校验跑长）'),
+  timeoutMs: Schema.natural()
+    .default(8000)
+    .description('旁路单次调用超时时间（毫秒），超时自动放行避免阻塞主对话'),
+  bypassInputs: Schema.array(Schema.string())
+    .default(['继续', '好的', 'ok', 'yes', 'continue', '收到', '谢谢', '明白'])
+    .description('匹配这些简短确认词时直接跳过意图解析'),
+  debugLog: Schema.boolean()
+    .default(false)
+    .description('是否在控制台输出意图解析与一致性校验的调试日志'),
+}) as unknown as Schema<Partial<IntentGuardConfig>, IntentGuardConfig>
+
+export interface AgentRoute {
+  provider: string
+  model: string
+}
+
+export interface ParsedIntent {
+  goal: string
+  checks: string[]
+  rawUserText: string
+  parsedByLlm: boolean
+}
+
+export interface GoalCheckItem {
+  item: string
+  pass: boolean
+}
+
+export interface VerificationResult {
+  aligned: boolean
+  checks: GoalCheckItem[]
+  gap: string
+}
+
+export interface ToolCallDigest {
+  callId: string
+  name: string
+  argsPreview: string
+  completed: boolean
+  isError: boolean
+  resultPreview: string
+}
+
+export interface TurnDigest {
+  turn: number
+  userTexts: string[]
+  toolCalls: ToolCallDigest[]
+  omittedToolCalls: number
+  finalAssistantText: string
+  hasToolCalls: boolean
+}
