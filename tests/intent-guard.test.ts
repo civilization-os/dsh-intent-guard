@@ -10,6 +10,7 @@ import {
   createIntentGuardHandlers,
   extractJsonObject,
   extractTurnDigest,
+  normalizeParsedIntent,
   selectLowestReasoningEffort,
   truncateHeadTail,
 } from '../src/index.ts'
@@ -464,6 +465,35 @@ describe('IntentGuardState retained-turn pruning', () => {
     expect(state.getTurn('agent-other', 1)).toBeDefined()
     expect(state.getTurn('agent-prune', 2)).toBeUndefined()
     expect(state.getTurn('agent-prune', 22)).toBeDefined()
+  })
+})
+
+describe('normalizeParsedIntent team routing advice', () => {
+  it('defaults teamAdvice to single and preserves valid team suggestion fields', () => {
+    const simple = normalizeParsedIntent({ goal: '解释报错原因', checks: [] }, '为什么报空指针')
+    expect(simple.teamAdvice).toBe('single')
+    expect(simple.suggestedPreset).toBeUndefined()
+
+    const complex = normalizeParsedIntent(
+      {
+        goal: '重构认证与授权并补充全量测试',
+        checks: ['后端会话校验', '前端登录页', '单测通过'],
+        teamAdvice: 'team',
+        suggestedPreset: 'dev-squad',
+        teamReason: '需跨前后端改造与测试验证',
+      },
+      '重构认证与授权并补充全量测试',
+    )
+    expect(complex.teamAdvice).toBe('team')
+    expect(complex.suggestedPreset).toBe('dev-squad')
+    expect(complex.teamReason).toBe('需跨前后端改造与测试验证')
+
+    const fallbackPreset = normalizeParsedIntent(
+      { goal: '对比方案', checks: [], teamAdvice: 'TEAM', suggestedPreset: 'unknown-role' },
+      '对比三个架构方案差异',
+    )
+    expect(fallbackPreset.teamAdvice).toBe('team')
+    expect(fallbackPreset.suggestedPreset).toBe('dev-squad')
   })
 })
 // 回归用例：确认 20 轮保留上限与按 agent 前缀隔离的淘汰行为不被破坏

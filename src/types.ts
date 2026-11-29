@@ -57,11 +57,18 @@ export interface AgentRoute {
   model: string
 }
 
+export type TeamAdviceMode = 'single' | 'team'
+
+export type TeamSuggestedPreset = 'dev-squad' | 'research-team' | 'custom'
+
 export interface ParsedIntent {
   goal: string
   checks: string[]
   rawUserText: string
   parsedByLlm: boolean
+  teamAdvice?: TeamAdviceMode
+  suggestedPreset?: TeamSuggestedPreset
+  teamReason?: string
 }
 
 export interface GoalCheckItem {

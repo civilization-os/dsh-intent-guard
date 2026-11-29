@@ -21,6 +21,8 @@ import {
   type IntentGuardPhase,
   type IntentGuardSnapshot,
   type ParsedIntent,
+  type TeamAdviceMode,
+  type TeamSuggestedPreset,
   type TurnDigest,
   type VerificationResult,
 } from './types.ts'
@@ -141,10 +143,14 @@ export function resolveAgentRoute(agent: Agent, state: IntentGuardState): AgentR
 }
 
 const INTENT_PARSE_SYSTEM = [
-  '你是用户的意图提炼器。只输出一个紧凑 JSON 对象，禁止输出任何解释、Markdown 或多余文字。',
-  'JSON 结构：{"goal":"不超过60字的一句话核心目标","checks":["最多5条具体可核验的子目标或约束"]}',
-  '规则：只提炼用户明确提出的目标与约束，不擅自脑补额外需求；若是简单问答，checks 为空数组 []。',
+  '你是用户的意图提炼与协作路由器。只输出一个紧凑 JSON 对象，禁止输出任何解释、Markdown 或多余文字。',
+  'JSON 结构：{"goal":"不超过60字的一句话核心目标","checks":["最多5条具体可核验的子目标或约束"],"teamAdvice":"single或team","suggestedPreset":"dev-squad或research-team或custom","teamReason":"不超过24字原因"}',
+  '规则：',
+  '1. 只提炼用户明确提出的目标与约束，不擅自脑补；简单问答 checks 为 []。',
+  '2. teamAdvice 必须保守（宁缺毋滥）：闲聊、概念问答、单文件局部修改、查单一报错一律填 "single"；仅当明确需要跨多模块实现并验证闭环（suggestedPreset="dev-squad"）或需要并发多路检索对比方案（suggestedPreset="research-team"），或用户明确要求多代理团队协作时才填 "team"。',
 ].join('\n')
+
+const VALID_PRESETS = new Set<TeamSuggestedPreset>(['dev-squad', 'research-team', 'custom'])
 
 export function normalizeParsedIntent(raw: unknown, rawUserText: string): ParsedIntent {
   const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
@@ -159,11 +165,24 @@ export function normalizeParsedIntent(raw: unknown, rawUserText: string): Parsed
         .map(x => truncateText(x.trim(), 100))
     : []
 
+  const rawAdvice = typeof obj.teamAdvice === 'string' ? obj.teamAdvice.trim().toLowerCase() : ''
+  const teamAdvice: TeamAdviceMode = rawAdvice === 'team' ? 'team' : 'single'
+  const rawPreset = typeof obj.suggestedPreset === 'string' ? obj.suggestedPreset.trim() : ''
+  const suggestedPreset: TeamSuggestedPreset | undefined = teamAdvice === 'team'
+    ? (VALID_PRESETS.has(rawPreset as TeamSuggestedPreset) ? (rawPreset as TeamSuggestedPreset) : 'dev-squad')
+    : undefined
+  const teamReason = typeof obj.teamReason === 'string' && obj.teamReason.trim()
+    ? truncateText(obj.teamReason.trim(), 48)
+    : undefined
+
   return {
     goal,
     checks,
     rawUserText,
     parsedByLlm: true,
+    teamAdvice,
+    ...(suggestedPreset ? { suggestedPreset } : {}),
+    ...(teamReason ? { teamReason } : {}),
   }
 }
 
@@ -338,6 +357,7 @@ export function createIntentGuardHandlers(
           checks: [],
           rawUserText: humanText,
           parsedByLlm: false,
+          teamAdvice: 'single',
         }
         turnState.phase = 'running'
         turnState.updatedAt = Date.now()
@@ -352,6 +372,7 @@ export function createIntentGuardHandlers(
           checks: [],
           rawUserText: humanText,
           parsedByLlm: false,
+          teamAdvice: 'single',
         }
         turnState.phase = 'running'
         turnState.updatedAt = Date.now()
@@ -362,7 +383,7 @@ export function createIntentGuardHandlers(
       const res = await runner.runJson(route, {
         system: INTENT_PARSE_SYSTEM,
         userPrompt: `用户输入：\n${truncateText(humanText, 1200)}`,
-        maxTokens: Math.min(260, config.maxOutputTokens),
+        maxTokens: Math.min(300, config.maxOutputTokens),
         timeoutMs: config.timeoutMs,
         signal: payload.signal,
       })
@@ -376,6 +397,7 @@ export function createIntentGuardHandlers(
           checks: [],
           rawUserText: humanText,
           parsedByLlm: false,
+          teamAdvice: 'single',
         }
         log(`turn=${payload.turn} fallback intent (${res.reason})`)
       }
