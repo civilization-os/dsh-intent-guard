@@ -119,10 +119,22 @@ export function extractTurnDigest(events: readonly SessionEvent[], turn: number)
 
     if (ev.type === 'tool/result') {
       if (ev.data.turn !== turn) continue
-      const block = ev.data.message.content[0]
-      const callId = block ? String(block.toolCallId) : ''
-      const resultText = block ? extractTextFromBlocks(block.content) : ''
-      const isError = Boolean(block?.isError || ev.data.error)
+      const msg = ev.data.message as unknown as {
+        toolCallId?: string
+        isError?: boolean
+        content?: readonly ContentBlock[]
+      }
+      const firstBlock = msg.content?.[0] as unknown as {
+        type?: string
+        toolCallId?: string
+        isError?: boolean
+        content?: readonly ContentBlock[]
+      } | undefined
+      const callId = String(msg.toolCallId || firstBlock?.toolCallId || '')
+      const resultText = firstBlock?.type === 'tool-result'
+        ? extractTextFromBlocks(firstBlock.content)
+        : extractTextFromBlocks(msg.content)
+      const isError = Boolean(msg.isError || firstBlock?.isError || ev.data.error)
       const existing = callId ? callMap.get(callId) : undefined
       if (existing) {
         existing.completed = true

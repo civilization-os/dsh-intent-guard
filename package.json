@@ -1,6 +1,6 @@
 {
   "name": "@civilization/dsh-intent-guard",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "DSH 轻量旁路意图解析与目标一致性校验插件：复用当前模型并自动降档推理强度，在 Turn 开始提炼用户意图清单，在结束前核验执行行为是否与目标一致。",
   "type": "module",
   "main": "lib/index.js",

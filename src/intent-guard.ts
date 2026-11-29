@@ -18,6 +18,8 @@ import {
   type AgentRoute,
   type GoalCheckItem,
   type IntentGuardConfig,
+  type IntentGuardPhase,
+  type IntentGuardSnapshot,
   type ParsedIntent,
   type TurnDigest,
   type VerificationResult,
@@ -27,13 +29,17 @@ const MAX_RETAINED_TURNS_PER_AGENT = 20
 
 interface TurnRuntimeState {
   intent?: ParsedIntent
+  verification?: VerificationResult
+  phase: IntentGuardPhase
   retries: number
   verifiedPassed: boolean
+  updatedAt: number
 }
 
 export class IntentGuardState {
   private readonly routes = new Map<string, AgentRoute>()
   private readonly turns = new Map<string, TurnRuntimeState>()
+  private readonly latestTurn = new Map<string, number>()
 
   private turnKey(agentId: string, turn: number): string {
     return `${agentId}::${turn}`
@@ -55,15 +61,37 @@ export class IntentGuardState {
     const key = this.turnKey(agentId, turn)
     let entry = this.turns.get(key)
     if (!entry) {
-      entry = { retries: 0, verifiedPassed: false }
+      entry = { phase: 'idle', retries: 0, verifiedPassed: false, updatedAt: Date.now() }
       this.turns.set(key, entry)
+      this.latestTurn.set(agentId, turn)
       this.pruneOldTurns(agentId)
     }
     return entry
   }
 
+  getTurnSnapshot(agentId: string, turn: number): IntentGuardSnapshot | undefined {
+    const entry = this.turns.get(this.turnKey(agentId, turn))
+    if (!entry) return undefined
+    return {
+      agentId,
+      turn,
+      phase: entry.phase,
+      ...(entry.intent ? { intent: entry.intent } : {}),
+      ...(entry.verification ? { verification: entry.verification } : {}),
+      retries: entry.retries,
+      updatedAt: entry.updatedAt,
+    }
+  }
+
+  getLatestSnapshot(agentId: string): IntentGuardSnapshot | undefined {
+    const turn = this.latestTurn.get(agentId)
+    if (turn === undefined) return undefined
+    return this.getTurnSnapshot(agentId, turn)
+  }
+
   clearAgent(agentId: string): void {
     this.routes.delete(agentId)
+    this.latestTurn.delete(agentId)
     const prefix = `${agentId}::`
     for (const key of this.turns.keys()) {
       if (key.startsWith(prefix)) {
@@ -242,7 +270,7 @@ export interface IntentGuardHandlers {
 }
 
 export function createIntentGuardHandlers(
-  _ctx: Context,
+  ctx: Context,
   config: IntentGuardConfig,
   runner: SidecarLlmRunner,
   state = new IntentGuardState(),
@@ -250,6 +278,20 @@ export function createIntentGuardHandlers(
   const log = (...args: unknown[]) => {
     if (config.debugLog) {
       console.info('[dsh-intent-guard]', ...args)
+    }
+  }
+
+  const isSubagent = (agent: Agent): boolean => {
+    return agent.session?.header?.origin === 'subagent'
+  }
+
+  const emitUpdate = (agentId: string, turn: number): void => {
+    const snapshot = state.getTurnSnapshot(agentId, turn)
+    if (!snapshot) return
+    try {
+      ;(ctx as { emit?: (event: string, payload: unknown) => void }).emit?.('intent-guard/updated', snapshot)
+    } catch {
+      // 忽略监听器异常
     }
   }
 
@@ -269,6 +311,9 @@ export function createIntentGuardHandlers(
       if (!config.enabled || payload.signal.aborted) {
         return next()
       }
+      if (!config.guardSubagents && isSubagent(payload.agent)) {
+        return next()
+      }
 
       const humanText = extractHumanUserText(payload.messages)
       if (!humanText) {
@@ -279,6 +324,10 @@ export function createIntentGuardHandlers(
       const turnState = state.ensureTurn(agentId, payload.turn)
       // 同一 Turn 收到新的真人补充指令时，重置验证态并更新目标
       turnState.verifiedPassed = false
+      turnState.verification = undefined
+      turnState.phase = 'parsing'
+      turnState.updatedAt = Date.now()
+      emitUpdate(agentId, payload.turn)
 
       if (
         !config.parseIntentOnStart ||
@@ -290,6 +339,9 @@ export function createIntentGuardHandlers(
           rawUserText: humanText,
           parsedByLlm: false,
         }
+        turnState.phase = 'running'
+        turnState.updatedAt = Date.now()
+        emitUpdate(agentId, payload.turn)
         return next()
       }
 
@@ -301,6 +353,9 @@ export function createIntentGuardHandlers(
           rawUserText: humanText,
           parsedByLlm: false,
         }
+        turnState.phase = 'running'
+        turnState.updatedAt = Date.now()
+        emitUpdate(agentId, payload.turn)
         return next()
       }
 
@@ -325,11 +380,17 @@ export function createIntentGuardHandlers(
         log(`turn=${payload.turn} fallback intent (${res.reason})`)
       }
 
+      turnState.phase = 'running'
+      turnState.updatedAt = Date.now()
+      emitUpdate(agentId, payload.turn)
       return next()
     },
 
     async onTurnStopping(payload) {
       if (!config.enabled || !config.verifyGoalOnStop || payload.signal.aborted) {
+        return
+      }
+      if (!config.guardSubagents && isSubagent(payload.agent)) {
         return
       }
 
@@ -341,16 +402,26 @@ export function createIntentGuardHandlers(
       const maxRetries = Math.min(5, Math.max(0, config.maxRetriesPerTurn))
       if (turnState.retries >= maxRetries) {
         log(`turn=${payload.turn} reached maxRetries=${maxRetries}, allow stop`)
+        turnState.phase = 'skipped'
+        turnState.updatedAt = Date.now()
+        emitUpdate(agentId, payload.turn)
         return
       }
 
       const digest = extractTurnDigest(payload.agent.session.snapshotEvents(), payload.turn)
       if (config.requireToolCallsForVerify && !digest.hasToolCalls) {
+        turnState.phase = 'skipped'
+        turnState.updatedAt = Date.now()
+        emitUpdate(agentId, payload.turn)
         return
       }
 
       const route = resolveAgentRoute(payload.agent, state)
       if (!route) return
+
+      turnState.phase = 'verifying'
+      turnState.updatedAt = Date.now()
+      emitUpdate(agentId, payload.turn)
 
       const verifyRes = await runner.runJson(route, {
         system: GOAL_VERIFY_SYSTEM,
@@ -362,24 +433,34 @@ export function createIntentGuardHandlers(
 
       if (!verifyRes.ok) {
         log(`turn=${payload.turn} verify skipped (${verifyRes.reason})`)
+        turnState.phase = 'skipped'
+        turnState.updatedAt = Date.now()
+        emitUpdate(agentId, payload.turn)
         return
       }
 
       const normalized = normalizeVerificationResult(verifyRes.data)
+      turnState.verification = normalized
       log(`turn=${payload.turn} verify result:`, normalized)
 
       if (normalized.aligned) {
         turnState.verifiedPassed = true
+        turnState.phase = 'passed'
+        turnState.updatedAt = Date.now()
+        emitUpdate(agentId, payload.turn)
         return
       }
 
       turnState.retries += 1
+      turnState.phase = 'steering'
+      turnState.updatedAt = Date.now()
+      emitUpdate(agentId, payload.turn)
       const steerText = formatSteerMessage(turnState.intent, normalized)
       payload.agent.steer(
         createUserMessage({
           content: [{ type: 'text', text: steerText }],
           source: {
-            kind: 'plugin',
+            kind: 'intent-guard',
             plugin: PLUGIN_ID,
             form: 'notice',
             summary: boundContextSummary(normalized.gap || '目标一致性校验未通过，继续补齐遗漏项'),

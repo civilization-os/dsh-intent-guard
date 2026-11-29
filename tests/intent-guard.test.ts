@@ -365,10 +365,12 @@ describe('intent guard lifecycle handlers', () => {
     expect(state.getTurn('agent-4', 1)).toBeUndefined()
   })
 
-  it('registers all four lifecycle hooks via ctx.effect in apply()', () => {
+  it('registers all four lifecycle hooks and intentGuard service via ctx.effect in apply()', () => {
     const events: string[] = []
+    const provideFn = vi.fn(() => () => {})
     const mockCtx = {
       effect: vi.fn((fn: () => unknown) => fn()),
+      provide: provideFn,
       on: vi.fn((eventName: string) => {
         events.push(eventName)
         return () => {}
@@ -376,6 +378,92 @@ describe('intent guard lifecycle handlers', () => {
     } as never
 
     apply(mockCtx, {})
+    expect(provideFn).toHaveBeenCalledWith('intentGuard', expect.objectContaining({
+      getLatestSnapshot: expect.any(Function),
+      getTurnSnapshot: expect.any(Function),
+    }))
     expect(events).toEqual(['agent/request', 'agent/pre-step', 'agent/turn-stopping', 'agent/disposed'])
   })
+
+  it('skips subagent sessions by default when guardSubagents=false and emits snapshots for root agent', async () => {
+    const streamFn = vi.fn(() =>
+      makeTextStream('{"goal":"验证子代理过滤与快照推送","checks":["跳过子代理","推送快照"]}'),
+    )
+    const emitted: unknown[] = []
+    const mockCtx = {
+      emit: vi.fn((_ev: string, payload: unknown) => emitted.push(payload)),
+      llm: {
+        resolveModelInfo: vi.fn(async () => ({ provider: 'deepseek', id: 'deepseek-chat', name: 'Chat' })),
+        stream: streamFn,
+      },
+    } as never
+
+    const config = Config({})
+    const state = new IntentGuardState()
+    const handlers = createIntentGuardHandlers(mockCtx, config, new SidecarLlmRunner(mockCtx), state)
+    const subMsg = createUserMessage({
+      content: [{ type: 'text', text: '这是一条派发给子代理执行的长任务说明文本' }],
+      source: { kind: 'user' },
+    })
+
+    const subAgent = {
+      id: 'sub-1',
+      options: { provider: 'deepseek', model: 'deepseek-chat' },
+      session: {
+        header: { origin: 'subagent' },
+        snapshotEvents: () => [],
+      },
+      steer: vi.fn(),
+    } as unknown as Agent
+
+    await handlers.onPreStep(
+      { agent: subAgent, messages: [subMsg], turn: 1, step: 0, signal: new AbortController().signal },
+      async () => ({ kind: 'enter', messages: [subMsg] }),
+    )
+    expect(streamFn).not.toHaveBeenCalled()
+    expect(state.getLatestSnapshot('sub-1')).toBeUndefined()
+
+    const { agent: rootAgent } = createMockAgent('root-1', [])
+    await handlers.onPreStep(
+      { agent: rootAgent, messages: [subMsg], turn: 1, step: 0, signal: new AbortController().signal },
+      async () => ({ kind: 'enter', messages: [subMsg] }),
+    )
+    expect(streamFn).toHaveBeenCalledTimes(1)
+    expect(state.getLatestSnapshot('root-1')?.phase).toBe('running')
+    expect(emitted.length).toBeGreaterThanOrEqual(2)
+  })
 })
+
+describe('IntentGuardState retained-turn pruning', () => {
+  it('keeps exactly the newest 20 turns and evicts only the oldest on the 21st', () => {
+    const state = new IntentGuardState()
+
+    // 恰好 20 轮：位于上限，不触发淘汰，最旧一轮仍在
+    for (let turn = 1; turn <= 20; turn += 1) {
+      state.ensureTurn('agent-prune', turn)
+    }
+    expect(state.getTurn('agent-prune', 1)).toBeDefined()
+    expect(state.getTurn('agent-prune', 20)).toBeDefined()
+
+    // 第 21 轮：跨过上限一个，仅最旧的 turn=1 被淘汰
+    state.ensureTurn('agent-prune', 21)
+    expect(state.getTurn('agent-prune', 1)).toBeUndefined()
+    expect(state.getTurn('agent-prune', 2)).toBeDefined()
+    expect(state.getTurn('agent-prune', 21)).toBeDefined()
+
+    const retained = Array.from({ length: 21 }, (_, idx) => idx + 1)
+      .filter(turn => state.getTurn('agent-prune', turn) !== undefined)
+    expect(retained).toHaveLength(20)
+    expect(retained[0]).toBe(2)
+    expect(retained[19]).toBe(21)
+    expect(state.getLatestSnapshot('agent-prune')?.turn).toBe(21)
+
+    // 淘汰按 agent 前缀隔离：另一 agent 的轮次不会被本 agent 的淘汰波及
+    state.ensureTurn('agent-other', 1)
+    state.ensureTurn('agent-prune', 22)
+    expect(state.getTurn('agent-other', 1)).toBeDefined()
+    expect(state.getTurn('agent-prune', 2)).toBeUndefined()
+    expect(state.getTurn('agent-prune', 22)).toBeDefined()
+  })
+})
+// 回归用例：确认 20 轮保留上限与按 agent 前缀隔离的淘汰行为不被破坏

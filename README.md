@@ -25,6 +25,7 @@ DeepSeek Harness (DSH) 轻量旁路**意图解析与目标一致性校验**插�
 | 配置项 | 类型 | 默认值 | 说明 |
 | :--- | :--- | :---: | :--- |
 | `enabled` | `boolean` | `true` | 是否启用意图解析与目标一致性校验守卫 |
+| `guardSubagents` | `boolean` | `false` | 是否对 Subagent 子代理会话也独立运行意图守卫（默认仅守护根 Lead） |
 | `parseIntentOnStart` | `boolean` | `true` | 是否在 Turn 开始时调用旁路提炼结构化目标与核验清单（关闭时直接使用原句作为目标） |
 | `verifyGoalOnStop` | `boolean` | `true` | 是否在 Turn 结束前核验实际行为是否与用户目标一致 |
 | `requireToolCallsForVerify` | `boolean` | `true` | 仅当本轮产生过工具调用时才执行收尾校验 |

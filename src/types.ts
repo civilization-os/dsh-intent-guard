@@ -4,6 +4,7 @@ export const PLUGIN_ID = '@civilization/dsh-intent-guard'
 
 export interface IntentGuardConfig {
   enabled: boolean
+  guardSubagents: boolean
   parseIntentOnStart: boolean
   verifyGoalOnStop: boolean
   requireToolCallsForVerify: boolean
@@ -19,6 +20,9 @@ export const Config: Schema<Partial<IntentGuardConfig>, IntentGuardConfig> = Sch
   enabled: Schema.boolean()
     .default(true)
     .description('是否启用意图解析与目标一致性校验守卫'),
+  guardSubagents: Schema.boolean()
+    .default(false)
+    .description('是否对 Subagent 子代理会话也独立运行意图守卫（默认 false，仅守护根 Lead 会话）'),
   parseIntentOnStart: Schema.boolean()
     .default(true)
     .description('是否在 Turn 开始时用低推理旁路提炼用户意图与核验清单'),
@@ -87,4 +91,48 @@ export interface TurnDigest {
   omittedToolCalls: number
   finalAssistantText: string
   hasToolCalls: boolean
+}
+
+export type IntentGuardPhase =
+  | 'idle'
+  | 'parsing'
+  | 'running'
+  | 'verifying'
+  | 'passed'
+  | 'steering'
+  | 'skipped'
+
+export interface IntentGuardSnapshot {
+  agentId: string
+  turn: number
+  phase: IntentGuardPhase
+  intent?: ParsedIntent
+  verification?: VerificationResult
+  retries: number
+  updatedAt: number
+}
+
+export interface IntentGuardService {
+  getLatestSnapshot(agentId: string): IntentGuardSnapshot | undefined
+  getTurnSnapshot(agentId: string, turn: number): IntentGuardSnapshot | undefined
+}
+
+declare module '@deepseek-ai/dsh-llm' {
+  interface MessageSourceMap {
+    'intent-guard': {
+      kind: 'intent-guard'
+      plugin: string
+      form: 'notice'
+      summary: string
+    }
+  }
+}
+
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    intentGuard?: IntentGuardService
+  }
+  interface Events {
+    'intent-guard/updated'(snapshot: IntentGuardSnapshot): void
+  }
 }
