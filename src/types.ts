@@ -34,7 +34,7 @@ export const Config: Schema<Partial<IntentGuardConfig>, IntentGuardConfig> = Sch
     .description('仅当本轮产生过工具调用时才执行收尾校验（纯文本问答跳过以实现零额外延迟）'),
   minPromptLengthForParse: Schema.natural()
     .default(20)
-    .description('触发开头 LLM 意图解析的最小用户输入字符数，短于该值直接保留原文作为目标'),
+    .description('触发开头 LLM 意图解析的最小用户输入字符数（命中多模块重构/并行调研等协作信号词的短重指令会自动破格解析）'),
   maxRetriesPerTurn: Schema.natural()
     .default(1)
     .description('同一个 Turn 内校验未通过时的最大自动纠偏次数（上限 5，防止死循环）'),
@@ -45,8 +45,8 @@ export const Config: Schema<Partial<IntentGuardConfig>, IntentGuardConfig> = Sch
     .default(8000)
     .description('旁路单次调用超时时间（毫秒），超时自动放行避免阻塞主对话'),
   bypassInputs: Schema.array(Schema.string())
-    .default(['继续', '好的', 'ok', 'yes', 'continue', '收到', '谢谢', '明白'])
-    .description('匹配这些简短确认词时直接跳过意图解析'),
+    .default(['继续', '好的', '好', 'ok', 'yes', 'continue', '收到', '谢谢', '明白', '你好', '您好', 'hello', 'hi', '在吗'])
+    .description('匹配这些简短寒暄或确认词时直接跳过意图解析'),
   debugLog: Schema.boolean()
     .default(false)
     .description('是否在控制台输出意图解析与一致性校验的调试日志'),

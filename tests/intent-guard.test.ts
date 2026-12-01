@@ -10,6 +10,7 @@ import {
   createIntentGuardHandlers,
   extractJsonObject,
   extractTurnDigest,
+  isTrivialInput,
   normalizeParsedIntent,
   selectLowestReasoningEffort,
   truncateHeadTail,
@@ -494,6 +495,16 @@ describe('normalizeParsedIntent team routing advice', () => {
     )
     expect(fallbackPreset.teamAdvice).toBe('team')
     expect(fallbackPreset.suggestedPreset).toBe('dev-squad')
+  })
+
+  it('keeps standard short Q&A trivial while routing compact heavy/team tasks through LLM parsing', () => {
+    const cfg = Config({})
+    expect(cfg.minPromptLengthForParse).toBe(20)
+    expect(isTrivialInput('你好！', cfg.minPromptLengthForParse, cfg.bypassInputs)).toBe(true)
+    expect(isTrivialInput('ok.', cfg.minPromptLengthForParse, cfg.bypassInputs)).toBe(true)
+    expect(isTrivialInput('用一句话解释什么是热重载', cfg.minPromptLengthForParse, cfg.bypassInputs)).toBe(true)
+    expect(isTrivialInput('重构登录模块并补测试', cfg.minPromptLengthForParse, cfg.bypassInputs)).toBe(false)
+    expect(isTrivialInput('并发对比四个插件', cfg.minPromptLengthForParse, cfg.bypassInputs)).toBe(false)
   })
 })
 // 回归用例：确认 20 轮保留上限与按 agent 前缀隔离的淘汰行为不被破坏

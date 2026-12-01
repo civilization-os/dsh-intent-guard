@@ -58,7 +58,13 @@ export function extractHumanUserText(messages: readonly UserMessage[]): string {
   return texts.join('\n\n').trim()
 }
 
-/** 判断输入是否为无需 LLM 解析的简短确认词或过短指令。 */
+const COMPACT_TEAM_SIGNAL_RE =
+  /(\bteam\b|多代理|多专家|协作|小队|团队|并行|并发|分头|交叉对比|全面审查|端到端|(?:重构|改造|迁移|全栈|前后端).{0,10}(?:测试|单测|审查|验证)|对比.{0,12}(?:方案|架构|差异|插件|模块))/i
+
+/**
+ * 判断输入是否为无需 LLM 解析的简短确认词或普通短问答；
+ * 若长度不足阈值但包含明确协作/并行/跨阶段改造信号词（>= 6 字符），则破格进入意图解析。
+ */
 export function isTrivialInput(
   text: string,
   minPromptLength: number,
@@ -70,7 +76,10 @@ export function isTrivialInput(
   if (bypassInputs.some(item => item.trim().toLowerCase() === stripped)) {
     return true
   }
-  return normalized.length < minPromptLength
+  if (normalized.length >= minPromptLength) {
+    return false
+  }
+  return !(normalized.length >= 6 && COMPACT_TEAM_SIGNAL_RE.test(normalized))
 }
 
 /**
